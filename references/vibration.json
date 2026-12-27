@@ -1,0 +1,205 @@
+{
+  "project": "rotor-vibration",
+  "start": 2015,
+  "end": 2026,
+  "queries": [
+    [
+      "\"vibration response prediction\" AND (rotor OR gearbox OR \"rotating machinery\" OR \"wind turbine\")",
+      "rotating machinery vibration response prediction"
+    ],
+    [
+      "(\"variable speed\" OR \"varying speed\") AND (\"vibration prediction\" OR \"response prediction\" OR \"vibration response\") AND (gearbox OR rotor)",
+      "variable speed gearbox vibration prediction"
+    ],
+    [
+      "(\"order spectrum\" OR \"order tracking\") AND (\"transfer path\" OR \"frequency response function\") AND (gearbox OR rotor)",
+      "order tracking gearbox transfer path"
+    ],
+    [
+      "(\"uncertainty quantification\" OR \"model discrepancy\") AND (\"rotor dynamics\" OR \"rotor system\" OR \"gearbox vibration\")",
+      "rotor dynamics vibration uncertainty quantification"
+    ],
+    [
+      "(\"active learning\" OR \"optimal experimental design\" OR \"adaptive sampling\") AND (\"frequency response functions\" OR \"structural dynamics\" OR \"vibration response\")",
+      "active learning structural dynamics frequency response"
+    ],
+    [
+      "\"wind turbine\" AND (\"vibration prediction\" OR \"vibration response prediction\" OR \"vibration modeling\" OR \"vibration modelling\")",
+      "wind turbine drivetrain vibration prediction"
+    ]
+  ],
+  "groups": {
+    "旋转机械": [
+      "rotor",
+      "rotating machinery",
+      "rotating machine",
+      "gearbox",
+      "geared",
+      "bearing",
+      "rotordynamic",
+      "drivetrain",
+      "gear mesh",
+      "wind turbine",
+      "shaft"
+    ],
+    "振动响应": [
+      "vibration",
+      "vibratory",
+      "dynamic response",
+      "frequency response",
+      "resonance",
+      "rotor dynamics",
+      "structural dynamics"
+    ],
+    "预测建模": [
+      "predict",
+      "forecast",
+      "simulat",
+      "response model",
+      "response estimation",
+      "reconstruct",
+      "model updating"
+    ],
+    "转速与阶次": [
+      "speed",
+      "order tracking",
+      "order spectrum",
+      "order domain",
+      "run up",
+      "run down",
+      "rpm",
+      "rotational frequency",
+      "order analysis"
+    ],
+    "传递路径": [
+      "transfer path",
+      "transfer function",
+      "frequency response function",
+      "frf",
+      "modal",
+      "excitation",
+      "accelerance",
+      "resonance",
+      "harmonic response"
+    ],
+    "不确定性": [
+      "uncertain",
+      "bayesian",
+      "probabilistic",
+      "gaussian process",
+      "epistemic",
+      "model discrepancy",
+      "prediction interval",
+      "credible interval",
+      "stochastic"
+    ],
+    "主动补测": [
+      "active learning",
+      "experimental design",
+      "adaptive sampl",
+      "sensor placement",
+      "sequential design",
+      "information gain",
+      "optimal sampling",
+      "design of experiments",
+      "bayesian optimization",
+      "sequential sampl"
+    ]
+  },
+  "weights": [
+    18,
+    18,
+    17,
+    14,
+    11,
+    12,
+    10
+  ],
+  "conflict": [
+    "旋转机械",
+    "振动响应",
+    "预测建模",
+    "转速与阶次",
+    "传递路径",
+    "不确定性",
+    "主动补测"
+  ],
+  "transfer": [
+    "传递路径",
+    "不确定性",
+    "主动补测"
+  ],
+  "negative": [
+    "fault classification",
+    "fault diagnosis",
+    "fault detection",
+    "fault identification",
+    "remaining useful life",
+    "planetary gear fault",
+    "fault feature",
+    "feature extraction",
+    "damage classification",
+    "vibration isolation",
+    "vibration control",
+    "fault recognition",
+    "vibration alleviation",
+    "fault localization",
+    "fault severity",
+    "fault characteristic",
+    "vibration suppression"
+  ],
+  "preferred": [
+    "mechanical systems and signal processing",
+    "journal of sound and vibration",
+    "reliability engineering",
+    "international journal of mechanical sciences",
+    "mechanism and machine theory",
+    "engineering structures",
+    "structural control and health monitoring",
+    "structural safety",
+    "probabilistic engineering mechanics",
+    "renewable energy",
+    "applied energy",
+    "journal of vibration and acoustics",
+    "nonlinear dynamics",
+    "ieee transactions on industrial informatics"
+  ],
+  "limit": 200,
+  "s2_limit": 25,
+  "top": 100,
+  "seed_count": 4,
+  "edges": 50,
+  "seed_dois": [
+    "10.1155/2018/1264619",
+    "10.1155/2018/5904724",
+    "10.1016/j.proeng.2017.09.205",
+    "10.3390/aerospace13030218"
+  ],
+  "focus": [
+    "vibration response prediction",
+    "vibration prediction",
+    "predicting vibration",
+    "prediction of vibration",
+    "predicting the dynamic response",
+    "rotordynamic",
+    "speed varying rotor",
+    "critical speed",
+    "vibration response simulation",
+    "vibration response in",
+    "response predictions"
+  ],
+  "exclude": [
+    "ventricular",
+    "atrial fibrillation",
+    "earthquake",
+    "tall building",
+    "catamaran",
+    "vortex induced vibration",
+    "cardiac",
+    "wind speed forecasting",
+    "electrocardiogram"
+  ],
+  "required": [
+    "振动响应"
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "signals": {
+    "problem": ["振动响应", "预测建模"],
+    "method": ["传递路径", "不确定性", "主动补测"],
+    "object": ["旋转机械"],
+    "conditions": ["转速与阶次"],
+    "metrics": ["@accuracy"],
+    "conflict": ["旋转机械", "振动响应", "预测建模", "转速与阶次", "不确定性", "主动补测"],
+    "transfer": ["传递路径", "不确定性", "主动补测"],
+    "theory": ["传递路径", "@theory"],
+    "comparison": ["预测建模", "@comparison"],
+    "ideas": ["主动补测", "不确定性", "转速与阶次"]
+  },
+  "terms": {
+    "@accuracy": ["coverage probability", "prediction interval", "interval width", "rmse", "mae ", "mean absolute", "root mean square", "relative error", "prediction error", "amplitude error", "response error", "peak error", "quantile", "misfit", "calibration error", "prediction accuracy", "coefficient of determination"],
+    "@theory": ["governing equation", "equation of motion", "equations of motion", "analytical", "theoretical", "rotordynamic", "harmonic balance", "finite element", "dynamic model", "dynamical model", "rotor dynamics", "physics informed", "physics based"],
+    "@comparison": ["compar", "baseline", "benchmark", "experiment", "validat", "test rig", "measurement", "reference model", "measured"]
+  },
+  "checks": {
+    "heldout": "是否按未见转速划分并检查训练、调参与测试的信息泄漏？",
+    "uncertainty": "是否区分偶然不确定性和认知不确定性？",
+    "interval": "是否同时验证预测区间覆盖率和宽度？",
+    "sampling": "主动补测是否与等预算随机、均匀采样等策略公平比较？",
+    "scope": "工程结论是否超出数据与实验支持的范围？"
+  }
+}

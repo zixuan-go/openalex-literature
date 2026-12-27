@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+umask 077
+skill=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
+case "${1-}" in
+  research|search) task=$1; shift ;;
+  *) echo 'Usage: run research|search [arguments]' >&2; exit 2 ;;
+esac
+unset PYTHONPATH PYTHONHOME
+exec "$HOME/.local/share/openalex-literature/venv/bin/python" -B -s -X utf8 "$skill/scripts/$task.py" "$@"

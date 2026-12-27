@@ -1,0 +1,6 @@
+interface:
+  display_name: "Academic Literature Research"
+  short_description: "Search, screen and maintain a cross-source research library"
+  default_prompt: "Use $openalex-literature to find relevant papers, check citations and update my research library."
+policy:
+  allow_implicit_invocation: true
