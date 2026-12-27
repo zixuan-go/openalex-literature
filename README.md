@@ -2,7 +2,9 @@
 
 面向 Codex 的 Linux 文献检索 Skill。可以用关键词、DOI 或 OpenAlex ID 找论文，追踪参考文献与施引论文，维护本地文献库，并导出 Excel、RIS 和 BibTeX。
 
-快速检索使用 OpenAlex。专题综述可以结合 Semantic Scholar、Crossref 和 Unpaywall，筛选候选论文、下载开放全文、提取页码并记录评阅意见。自动排序用于安排阅读顺序，同行评审状态与具体研究结论仍需核对原文。
+快速查询使用 OpenAlex。专题研究可并行检索 OpenAlex 和 Semantic Scholar，结合原生相关性排序、语义检索、推荐与双向引文追踪。每页返回后即可阅读。遇到限流时，其他可用来源和缓存可继续工作。
+
+Agent 根据证据缺口、反例与低排名抽查决定何时改词、继续阅读或停止。发现顺序用于安排阅读，相关性、研究质量和研究价值分别记录。
 
 ## 安装
 
@@ -36,14 +38,33 @@ OA="$HOME/.agents/skills/openalex-literature/run"
 
 ### 专题检索
 
-以下示例使用仓库内的旋转机械主题配置，关闭引文扩展和全文下载。换主题时请复制配置，修改项目名、检索词、年份与筛选权重。
+以下示例使用旋转机械主题。换主题时请复制配置，按研究问题调整检索方向、年份与查询式。为每次新研究指定唯一的运行名。
 
 ```bash
 skill="$HOME/.agents/skills/openalex-literature"
-"$skill/run" research review --config "$skill/references/vibration.json" \
-  --mode quick --rounds 0 --limit 0 --xlsx
+OA="$skill/run"
+"$OA" research review --config "$skill/references/vibration.json" \
+  --run study --mode quick --brief
 ```
+
+首个成功页面返回后，可在另一个终端用以下命令查看进度和已入库的题录。
+
+```bash
+OA="$HOME/.agents/skills/openalex-literature/run"
+"$OA" research decide --run study
+"$OA" research read --run study --unread
+```
+
+检索命令结束后，若有失败或被限流的来源，等冷却期结束再执行 `"$OA" research continue --run study --retry --mode quick --brief`。该命令跳过已成功的检索流。完成研究后，用 `"$OA" research export --run study --xlsx` 生成完整报告和表格。
 
 `research review` 的 `--limit` 控制新增下载量，`search` 的 `--limit` 控制检索返回条数。检索和全文下载可能消耗 API 配额。可选环境变量包括 `SEMANTIC_SCHOLAR_API_KEY` 和 `UNPAYWALL_EMAIL`，后者会向 Unpaywall 提供邮箱。
 
 详见 [Skill 指令](SKILL.md)、[操作指南](references/workflow.md) 和 [文献评价方法](references/appraisal.md)。
+
+## 验证
+
+[验收摘要](VALIDATION.md) 记录了检索时长、覆盖范围和限流情况。安装依赖后，可在仓库根目录运行以下离线测试，验证边检索边阅读、冷却和断点续查。测试使用临时文献库及模拟接口。
+
+```bash
+"$HOME/.local/share/openalex-literature/venv/bin/python" -B tests/stream_test.py
+```

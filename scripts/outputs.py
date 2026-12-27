@@ -28,17 +28,23 @@ def export(db,root,run,c):
         if (out/'Literature.xlsx').exists():(out/'Literature.xlsx').unlink()
         (out/'summary.json').unlink()
     out.mkdir(exist_ok=True)
-    items=rank(db,run,c);find_versions(db,items);items=rank(db,run,c);pool=select(items,c)
+    # Only rerank when new version flags were added.
+    items=rank(db,run,c)
+    before=db.total_changes
+    find_versions(db,items)
+    if db.total_changes!=before:items=rank(db,run,c)
+    pool=select(items,c)
     if not items:raise SystemExit('No usable records. See calls.jsonl')
     refs(out,pool)
+    judgments=[n for p in items for n in p['notes'] if n.get('judgment')]
     assessments=[p['rqv']['assessment'] for p in items if p['rqv']['assessment']]
     templates=[rqv.template(p,rules) for p in pool if p['local'] and not p['rqv']['assessment']]
     publication_checks=[p['rqv']['publication_check'] for p in items if p['rqv']['publication_check']]
     unchecked=[rqv.publication_template(p) for p in pool if not p['rqv']['publication_check']]
     for name,data in [('shortlist',pool),('catalog',items),('profile',c),('rubric',rules),
-                      ('assessments',assessments),('assessment-template',templates),('publications',publication_checks),
+                      ('judgments',judgments),('assessments',assessments),('assessment-template',templates),('publications',publication_checks),
                       ('publication-template',unchecked)]:
-        (out/(name+'.json')).write_text(json.dumps(data,ensure_ascii=False,indent=1),encoding='utf8')
+        (out/(name+'.json')).write_text(js(data),encoding='utf8')
     log=calls(run)
     def query(sql):return [dict(x) for x in db.execute(sql,(run.name,))]
     stats=query('select name,count(*) retained, count(distinct pid) unique_papers from sightings where run=? group by name')
@@ -52,19 +58,21 @@ def export(db,root,run,c):
               new=sum(p['first_run']==run.name for p in items),abstracts=sum(bool(p['abstract']) for p in items),
               shortlisted=len(pool),verified=len(files),flagged_media=sum(bool(p['media']) for p in items),reviewed=sum(bool(p['notes']) for p in items),
               flags=sum(bool(p['flags']) for p in items),relations=len(rel),crossref_checked=sum(bool(p.get('crossref')) for p in items),
-              groups={t:sum(t in p['tags'] for p in pool) for t in c['groups']},
+              directions={t:sum(t in p.get('tags',[]) for p in pool) for t in dict.fromkeys(tag for p in pool for tag in p.get('tags',[]))},
               years=dict(sorted(collections.Counter(p['year'] for p in pool).items())),venues=dict(collections.Counter(p['journal'] for p in pool).most_common(15)),
               sources=stats,api_status=dict(collections.Counter(q['status'] for q in log)),api_cost_reported=sum(q['cost'] for q in log))
+    summ['groups']=summ['directions']
     summ.update(scenario=rules['scenario'],selected_verified=sum(bool(p['local']) for p in pool),
-                selected_assessed=sum(p['rqv']['Q'] is not None for p in pool),
+                judgments=len(judgments),selected_assessed=sum(bool(p['rqv']['assessment']) for p in pool),
                 selected_peer=dict(collections.Counter(p['rqv']['peer'] for p in pool)),
                 selected_grade=dict(collections.Counter(p['rqv']['grade'] for p in pool)),
                 excluded_D=sum(p['rqv']['grade']=='D' for p in items))
     (out/'summary.json').write_text(json.dumps(summ,ensure_ascii=False,indent=2),encoding='utf8')
     lines=['# '+c['project'],f"Run {run.name} · {summ['time']}",f"Project {len(items)} works · {summ['new']} first seen · {len(pool)} candidates · {len(files)} local papers",
            f"Reading purpose: {rules['scenario']}. Selected with a verified file: {summ['selected_verified']}. Full appraisals: {summ['selected_assessed']}.",
-           'Discovery and reading order are separate. Pending entries use text proxies with available weights normalized. Q remains missing until documented full-text appraisal. See rubric.json and assessments.json.','## Queries']
+           'Discovery order comes from source results and fusion. See judgments.json for scoped R/Q/V evidence and assessments.json for complete appraisals.','## Queries']
     lines.extend('- '+q+' / '+s for q,s in c['queries'])
+    lines.extend('- Semantic · '+q for q in c.get('semantic',[]) if q)
     lines+=['## Selected papers']
     for p in pool:
         q=p['rqv']

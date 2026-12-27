@@ -1,4 +1,4 @@
-"""Review priorities and evidence. No publication or access proxy supplies a quality score."""
+"""Independent judgments and legacy evidence validation. No publication or access proxy supplies a quality score."""
 import hashlib
 import json
 import math
@@ -8,50 +8,33 @@ from urllib.parse import urlsplit
 from sources import utc
 
 DIMENSIONS = {
-    "R": {"problem":["科学问题",35], "method":["方法相关性",25], "object":["研究对象",15],
-          "conditions":["实验条件",15], "metrics":["评价指标",10]},
-    "Q": {"publication":["同行评审与出版状态",20], "venue":["期刊或会议学术水平",15],
-          "theory":["理论推导与假设",20], "validation":["实验设计与验证",25],
-          "reproducibility":["数据、代码与可复现性",10], "independent":["独立引用与后续验证",10]},
-    "V": {"conflict":["创新性冲突风险",35], "transfer":["方法借鉴",25], "theory":["理论支撑",15],
-          "comparison":["对比实验",15], "ideas":["研究启发",10]},
+    "R": {"problem":"科学问题", "method":"方法相关性", "object":"研究对象",
+          "conditions":"实验条件", "metrics":"评价指标"},
+    "Q": {"publication":"同行评审与出版状态", "venue":"期刊或会议学术水平",
+          "theory":"理论推导与假设", "validation":"实验设计与验证",
+          "reproducibility":"数据、代码与可复现性", "independent":"独立引用与后续验证"},
+    "V": {"conflict":"创新性冲突风险", "transfer":"方法借鉴", "theory":"理论支撑",
+          "comparison":"对比实验", "ideas":"研究启发"},
 }
 SCENARIOS = {
-    "explore":{"label":"初次探索","weights":[45,25,30]},
-    "systematic":{"label":"系统综述","weights":[40,40,20]},
-    "novelty":{"label":"创新性查重","weights":[40,15,45]},
-    "theory":{"label":"理论依据","weights":[25,60,15]},
-    "baseline":{"label":"对比方法","weights":[35,40,25]},
-    "citation":{"label":"正式引用","weights":[30,55,15]},
+    "explore":{"label":"初次探索"},
+    "systematic":{"label":"系统综述"},
+    "novelty":{"label":"创新性查重"},
+    "theory":{"label":"理论依据"},
+    "baseline":{"label":"对比方法"},
+    "citation":{"label":"正式引用"},
 }
 PEER = {"unknown":"未核实","verified":"已确认","unreviewed":"未同行评审"}
 SCHEMA = "rqv-1"
 PUB = SCHEMA + "/publication"
 
 def rubric(c):
-    groups=list(c["groups"])
     cfg=c.get("rqv",{})
-    rotor=c["project"]=="rotor-vibration" and {"旋转机械","振动响应","转速与阶次","预测建模","主动补测","不确定性","传递路径"}.issubset(groups)
-    if rotor:
-        profile=Path(__file__).resolve().parents[1]/"references"/"rotor-rqv.json"
-        cfg={**json.loads(profile.read_text(encoding="utf8")),**cfg}
-    method=c.get("transfer") or groups
-    conflict=c.get("conflict") or groups
-    # For other fields use profile group names. Empty slots denote no text signal.
-    signals={"problem":c.get("required") or conflict,"method":method,"object":[],
-             "conditions":[],"metrics":[], "conflict":conflict,"transfer":method,
-             "theory":[],"comparison":[],"ideas":groups,**cfg.get("signals",{})}
-    terms=cfg.get("terms",{})
-    if set(signals)!=set(DIMENSIONS["R"])|set(DIMENSIONS["V"]):
-        raise ValueError("Unexpected R/V screening dimension")
-    for name,keys in signals.items():
-        if not isinstance(keys,list) or not all(k in c["groups"] or k in terms for k in keys):
-            raise ValueError("Unknown screening groups for "+name)
     scenario=c.get("scenario","explore")
     if scenario not in SCENARIOS:raise ValueError("Unknown scenario")
-    return dict(version=SCHEMA,scenario=scenario,scenarios=SCENARIOS,dimensions=DIMENSIONS,
-                signals=signals,terms=terms,checks=cfg.get("checks",{}),
-                unmapped=[k for k,v in signals.items() if not v])
+    return dict(version=SCHEMA,scenario=scenario,scenarios=SCENARIOS,
+                dimensions=DIMENSIONS,checks=cfg.get("checks",{}),unmapped=[])
+
 
 def record_url(p):
     if p.get("doi"):return "https://doi.org/"+p["doi"]
@@ -133,10 +116,11 @@ def validate_assessment(db,root,p,x,pub,rules):
     require(status=="verified","File identity could not be verified")
     pages=len(text.rstrip().split("\f"))
     check_pages(x.get("pages"),pages)
-    for group,dims in DIMENSIONS.items():
+    for group,dims in DIMENSIONS.items() if x.get("dimensions") else ():
         values=x.get("dimensions",{}).get(group,{})
         require(set(values)==set(dims),"Missing or unknown "+group+" dimension")
         for k,v in values.items():
+            if v is None:continue
             require(type(v) in (float,int) and math.isfinite(v) and 0<=v<=100,"Invalid score "+group+"."+k)
     for k in ("reviewer","finding","limitations","grade_reason","relevance_reason","value_reason"):
         require(filled(x.get(k)),k+" required")
@@ -208,36 +192,9 @@ def active_files(files,root,entries):
 def template(p,rules):
     return dict(pid=p["pid"],doi=p["doi"],title=p["title"],sha=p["hashes"][0] if len(p["hashes"])==1 else "",
         available_sha=p["hashes"],basis="fulltext",read_complete=False,pages="",reviewer="",
-        dimensions={d:{k:None for k in dims} for d,dims in DIMENSIONS.items()},
         evidence={k:"" for k in DIMENSIONS["Q"]},checks={k:"" for k in rules["checks"]},
         grade="",grade_reason="",rigorous_validation=False,strong_venue=False,independent_url="",
         critical_issue="",finding="",limitations="",relevance_reason="",value_reason="")
-
-def total(axis,values):
-    return round(sum(values[k]*d[1] for k,d in DIMENSIONS[axis].items())/100,2)
-
-def screen(p,c,rules):
-    from catalog import norm,hits
-    title=norm(p["title"])
-    abstract=norm(p["abstract"])
-    values={}
-    matches={}
-    for k,terms in {**c["groups"],**rules["terms"]}.items():
-        tm=hits(title,terms)
-        am=hits(abstract,terms)
-        values[k]=100 if tm else 76 if am else 0
-        if tm or am:matches[k]=dict(title=tm,abstract=am)
-    result={"Q":{}}
-    for axis in ("R","V"):
-        result[axis]={}
-        for k in DIMENSIONS[axis]:
-            groups=rules["signals"][k]
-            result[axis][k]=round(sum(values[g] for g in groups)/len(groups),2) if groups else None
-    return result,matches
-
-def partial(axis,values):
-    used=[(values[k],d[1]) for k,d in DIMENSIONS[axis].items() if values[k] is not None]
-    return round(sum(v*w for v,w in used)/sum(w for v,w in used),2) if used else None
 
 def evaluate(p,c,rules,entries):
     pub=publication(p,entries.get("pub",{}))
@@ -250,23 +207,18 @@ def evaluate(p,c,rules,entries):
           assessment["doi"]!=p["doi"] or assessment["title"]!=p["title"] or
           not set(rules["checks"]).issubset(assessment["checks"])))
     if stale:assessment=None
-    dims,matches=screen(p,c,rules)
+    note=next((n for n in reversed(p["notes"]) if n.get("judgment") and (n.get("basis")!="fulltext" or n.get("sha") in p["hashes"])),None)
     if assessment:
-        dims=assessment["dimensions"]
-        R,Q,V=[total(a,dims[a]) for a in "RQV"]
+        dims=assessment.get("dimensions") or {axis:{} for axis in DIMENSIONS}
+        R,Q,V=(assessment[k] for k in ("relevance_reason","grade_reason","value_reason"))
         grade=assessment["grade"]
     else:
-        R=partial("R",dims["R"])
-        V=partial("V",dims["V"])
-        Q=None
+        dims={axis:{} for axis in DIMENSIONS}
+        R,Q,V=(note["judgment"].get(k) if note else None for k in "RQV")
         grade="待评估"
     if pub["retracted"] or (stale and entries["assessment"]["grade"]=="D"):
         grade="D"
         Q=None
-    scores={}
-    for name,item in SCENARIOS.items():
-        present=[(v,w) for v,w in zip((R,Q,V),item["weights"]) if v is not None]
-        scores[name]=round(sum(v*w for v,w in present)/sum(w for v,w in present),2) if present else None
     if grade=="D":route="撤稿或严重问题，仅供核查"
     elif grade=="C" or pub["peer"] in ("预印本","未同行评审"):route="查新或方法参考，先核对正式版本"
     elif grade=="待评估":route="待复核全文与评审依据" if pub["peer"]!="已确认" else "待复核全文"
@@ -276,27 +228,5 @@ def evaluate(p,c,rules,entries):
     if pub["publication_check"].get("corrections") and grade!="D":route="先核对正式更正。"+route
     scenario=rules["scenario"]
     return dict(**pub,scenario=scenario,R=R,Q=Q,V=V,grade=grade,route=route,
-                basis="fulltext" if assessment else "screen",dimensions=dims,
-                signals=matches,priority=scores[scenario],priorities=scores,positions={},
-                checks=assessment["checks"] if assessment else {},assessment=assessment,stale=stale)
-
-def sort_key(p,name):
-    q=p["rqv"]
-    tier=0
-    if q["grade"]=="D":tier=9
-    elif name in ("citation","theory","systematic","baseline"):
-        if q["grade"] in ("S","A"):tier=0
-        elif q["grade"]=="B":tier=1
-        elif q["grade"]=="C" or q["peer"] in ("预印本","未同行评审"):tier=4
-        elif q["peer"]=="已确认":tier=2
-        else:tier=3
-    v=q["priorities"][name]
-    return (tier,-v if v is not None else 1,p["pid"])
-
-def order(pool,c):
-    for n,p in enumerate(pool,1):
-        p["rqv"]["discovery_position"]=n
-    for name in SCENARIOS:
-        for n,p in enumerate(sorted(pool,key=lambda item:sort_key(item,name)),1):
-            p["rqv"]["positions"][name]=n
-    return sorted(pool,key=lambda p:p["rqv"]["positions"][c.get("scenario","explore")])
+                basis="fulltext" if assessment else note.get("basis","pending") if note else "pending",dimensions=dims,
+                priority=None,checks=assessment["checks"] if assessment else {},assessment=assessment,stale=stale)

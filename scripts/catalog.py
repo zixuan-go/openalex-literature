@@ -1,4 +1,4 @@
-import sqlite3,json,re,unicodedata,math,collections,os
+import sqlite3,json,re,unicodedata,collections
 from pathlib import Path
 from difflib import SequenceMatcher
 from sources import read,key,utc
@@ -36,7 +36,9 @@ def open_db(root):
     CREATE TABLE IF NOT EXISTS projects(project TEXT,pid INTEGER REFERENCES papers,first_run TEXT,last_run TEXT,PRIMARY KEY(project,pid));
     CREATE TABLE IF NOT EXISTS runs(run TEXT PRIMARY KEY,project TEXT,config TEXT,started TEXT);
     CREATE TABLE IF NOT EXISTS sightings(run TEXT,name TEXT,pid INTEGER,raw TEXT,position INTEGER,PRIMARY KEY(run,name,raw,position));
+    CREATE TABLE IF NOT EXISTS retrieval(run TEXT,name TEXT,raw TEXT,position INTEGER,direction TEXT,ordinal INTEGER,relevance_score REAL,rerank_score REAL,reranked INTEGER,PRIMARY KEY(run,name,raw,position));
     CREATE INDEX IF NOT EXISTS sp ON sightings(pid);
+    CREATE INDEX IF NOT EXISTS cached_page ON sightings(raw,name);
     CREATE TABLE IF NOT EXISTS relations(src INTEGER,dst INTEGER,kind TEXT,source TEXT,PRIMARY KEY(src,dst,kind,source));
     CREATE TABLE IF NOT EXISTS flags(pid INTEGER,other INTEGER,reason TEXT,PRIMARY KEY(pid,other,reason));
     CREATE TABLE IF NOT EXISTS scores(run TEXT,pid INTEGER,details TEXT,PRIMARY KEY(run,pid));
@@ -71,13 +73,36 @@ def register(db,p):
 def calls(run):
     f=run/'calls.jsonl'
     return [json.loads(x) for x in f.read_text(encoding='utf8').splitlines()] if f.exists() else []
-def ingest(db,root,run,c):
+def reuse_page(db,run,c,q):
+    """Copy a previously indexed, identical query page within the same project."""
+    row=db.execute("""select s.run,u.config from sightings s join runs u using(run)
+        join retrieval using(run,name,raw,position) where s.raw=? and s.name=? and u.project=?
+        and s.run!=? limit 1""",(q['raw'],q['name'],c['project'],run.name)).fetchone()
+    if not row:return False
+    previous=json.loads(row[1])
+    if any(previous.get(k)!=c.get(k) for k in ('start','end','start_after')):return False
+    keys=(row[0],q['name'],q['raw'])
+    db.execute("""insert or ignore into sightings select ?,name,pid,raw,position from sightings
+        where run=? and name=? and raw=?""",(run.name,*keys))
+    db.execute("""insert or ignore into retrieval select ?,name,raw,position,?,position+?,
+        relevance_score,rerank_score,reranked from retrieval where run=? and name=? and raw=?""",
+        (run.name,q['direction'],q['start']+1,*keys))
+    db.execute("""update projects set last_run=? where project=? and pid in
+        (select pid from sightings where run=? and name=? and raw=?)""",(run.name,c['project'],*keys))
+    return True
+
+def ingest(db,root,run,c,page=None,payload=None):
     db.execute('insert or ignore into runs values(?,?,?,?)',(run.name,c['project'],js(c),utc()))
-    done=set(r[0:2] for r in db.execute('select distinct name,raw from sightings where run=?',(run.name,)))
-    for q in calls(run):
+    offsets=collections.Counter()
+    done=set() if page else set(r[0:2] for r in db.execute('select distinct name,raw from sightings where run=?',(run.name,)))
+    for q in ([page] if page else calls(run)):
         name=q['name'];raw=q['raw']
+        start=q.get("start",offsets[name])
+        offsets[name]+=q.get("returned",0)
         if not raw or (name,raw) in done or name.endswith('-unpaywall'):continue
-        data=read(root/raw)
+        if page and name.startswith('Q') and q.get('cache_hit') and reuse_page(db,run,c,q):continue
+        data=payload if page else read(root/raw)
+        if isinstance(data,list):data={'data':data}
         if name.endswith('-crossref'):
             i=int(name.split('-')[0]);p=meta(db,i);m=data['message']
             v=clean((m.get('title') or [''])[0]);p['crossref']=('matched' if doi(m.get('DOI'))==p['doi'] and SequenceMatcher(None,norm(v),norm(p['title'])).ratio()>.85 else 'review')
@@ -88,11 +113,9 @@ def ingest(db,root,run,c):
             continue
         oa=name.endswith('-oa')
         rows=data.get('results',data.get('data',data.get('recommendedPapers',[data])))
-        cap=c['limit'] if oa else c['s2_limit']
-        if name.startswith('Q'):
-            n=db.execute("select count(*) from sightings where run=? and name=?",(run.name,name)).fetchone()[0]
-            rows=rows[:max(0,cap-n)]
+        direction=q.get("direction",name.split("-")[0] if name.startswith("Q") else "citations")
         for pos,r in enumerate(rows):
+            if not r:continue
             obj=r.get('citingPaper',r.get('citedPaper',r))
             if not obj or not obj.get('title'):continue
             p=decode(obj,oa)
@@ -102,6 +125,9 @@ def ingest(db,root,run,c):
             if not i:continue
             db.execute('insert into projects values(?,?,?,?) on conflict(project,pid) do update set last_run=excluded.last_run',(c['project'],i,run.name,run.name))
             db.execute('insert or ignore into sightings values(?,?,?,?,?)',(run.name,name,i,raw,pos))
+            db.execute("insert or ignore into retrieval values(?,?,?,?,?,?,?,?,?)",
+                       (run.name,name,raw,pos,direction,start+pos+1,obj.get("relevance_score"),
+                        obj.get("rerank_score"),data.get("meta",{}).get("reranked")))
             if name[0].isdigit():
                 seed,mode,src=name.split('-')
                 if mode=='seed':continue
@@ -122,70 +148,134 @@ def find_versions(db,items):
                     db.execute('insert or ignore into flags values(?,?,?)',(x,y,'possible version'))
             bins[sig].append((p,t))
     db.commit()
-def hits(t,terms):
-    return [x for x in terms if (' '+x.casefold()) in t]
-def score(p,c,year):
-    title=norm(p['title']);ab=norm(p['abstract']);g=c['groups']
-    matches={k:hits(title+ab,v) for k,v in g.items()}
-    val={k:1 if hits(title,v) else .76 if matches[k] else 0 for k,v in g.items()}
-    priority=any(x.casefold() in p['journal'].casefold() for x in c.get('preferred',[]))
-    penalty=26 if hits(title,c.get('negative',[])) else 0
-    focus=hits(title,c.get('focus',[]))
-    bonus=17 if focus else 0
-    if any(hits(title+ab,[x]) for x in c.get('exclude',[])):penalty+=80
-    if any(not matches[k] for k in c.get('required',[])):penalty+=32
-    rel=min(100,round(max(0,sum(v*w for v,w in zip(val.values(),c['weights']))-penalty+bonus)))
-    def part(keys):return round(100*sum(val[k] for k in keys)/max(len(keys),1))
-    overlap=part(c['conflict']);trans=part(c['transfer'])
-    annual=(p['citations'] if p['citations'] is not None else p.get('s2_citations'))
-    return dict(relevance=rel,transfer=trans,overlap=overlap,annual=round(annual/max(1,year-p['year']+1),2) if annual is not None else None,
-                tags=[k for k in g if matches[k]],terms={k:v for k,v in matches.items() if v},
-                focus=focus,preferred=priority,penalty=penalty,rank=round(.80*rel+.12*trans+.08*overlap+3*priority,2))
-def rank(db,run,c):
+def observations(db,run,c,repair=True):
+    # A refreshed stream replaces earlier observations for ranking only. Raw history stays intact.
+    # Legacy projections omitted scores. Recover global ranks from the logged page lengths.
+    missing=db.execute("""select 1 from sightings left join retrieval using(run,name,raw,position)
+                         where run=? and ordinal is null limit 1""",(run.name,)).fetchone()
+    if missing:
+        offset=collections.Counter()
+        for q in calls(run):
+            if not q["raw"]:continue
+            name=q["name"]
+            direction=q.get("direction",name.split("-")[0] if name.startswith("Q") else "citations")
+            if repair:
+                db.execute("""insert or ignore into retrieval
+                    select run,name,raw,position,?,position+?,NULL,NULL,NULL from sightings
+                    where run=? and name=? and raw=?""",(direction,offset[name]+1,run.name,name,q["raw"]))
+            offset[name]+=q.get("returned",0)
+    by_pid=collections.defaultdict(list)
+    for row in db.execute("""SELECT s.pid,s.run,s.name,s.raw,s.position,r.direction,r.ordinal,
+            r.relevance_score,r.rerank_score,r.reranked FROM sightings s JOIN runs u ON u.run=s.run
+            LEFT JOIN retrieval r USING(run,name,raw,position)
+            WHERE u.project=? ORDER BY (s.run=?) DESC,u.started DESC,s.name,s.position""",
+            (c["project"],run.name)):
+        o=dict(row)
+        pid=o.pop("pid")
+        o["rank"]=o.pop("ordinal") or o["position"]+1
+        o["direction"]=o["direction"] or (o["name"].split("-")[0] if o["name"].startswith("Q") else "citations")
+        if o["reranked"] is not None:o["reranked"]=bool(o["reranked"])
+        by_pid[pid].append(o)
+    return by_pid
+
+def fuse(items,c,current):
+    # Reciprocal ranks are only comparable within a direction. Interleave independent lists.
+    streams=collections.defaultdict(set)
+    for p in items:
+        for hit in p["retrieval"]:
+            if hit["run"]==current and "-bulk-" not in hit["name"]:streams[hit["direction"]].add(hit["name"])
+    queues=collections.defaultdict(dict)
+    prior=[]
+    for p in items:
+        obs=p["retrieval"]
+        groups=collections.defaultdict(dict)
+        for hit in obs:
+            if hit["run"]!=current or "-seed-" in hit["name"]:continue
+            ranks=groups[hit["direction"]]
+            name=hit["name"]
+            ranks[name]=min(ranks.get(name,hit["rank"]),hit["rank"])
+        p["tags"]=list(groups) or list(dict.fromkeys(x["direction"] for x in obs))
+        p["discovery"]=None
+        p["direction_scores"]={}
+        if not groups:prior.append(p)
+        for direction,ranks in groups.items():
+            # Bulk is a coverage list, not a relevance ranking. It casts no fusion vote.
+            ranked={k:v for k,v in ranks.items() if "-bulk-" not in k}
+            best=min((ranked or ranks).values())
+            rrf=c.get("fusion")=="rrf" or (c.get("fusion","auto")=="auto" and len(streams[direction])>1)
+            score=(sum(1/(60+r) for r in ranked.values()) if rrf else 1/best) if ranked else 0
+            p["direction_scores"][direction]=score
+            queues[direction][p["pid"]]=(-score,best,min(n for n,v in (ranked or ranks).items() if v==best),p["pid"],p)
+            p["discovery"]=max(p["discovery"] or 0,score)
+    order=list(dict.fromkeys(c.get("directions") or [f"Q{i+1:02}" for i in range(len(c["queries"]))]))
+    ordered=[d for d in order if d in queues]+[d for d in queues if d not in order]
+    active=[collections.deque(sorted(queues[d].values())) for d in ordered]
+    seen=set()
+    result=[]
+    while active:
+        for q in active:
+            while q and q[0][-2] in seen:q.popleft()
+            if q:
+                *_,pid,p=q.popleft()
+                seen.add(pid)
+                result.append(p)
+        active=[q for q in active if q]
+    result.extend(prior)
+    for pos,p in enumerate(result,1):p["rank"]=p["discovery_position"]=pos
+    return result
+
+def rank(db,run,c,persist=True):
     project=c['project']; items=[]
+    history=observations(db,run,c,repair=persist)
     rules=rqv.rubric(c)
     records=rqv.last_checks(db,c)
-    rescore=not (run/'results'/'summary.json').exists()
-    if rescore:db.execute('delete from scores where run=?',(run.name,))
-    for r in db.execute('select a.pid,a.meta,b.first_run,b.last_run from papers a join projects b using(pid) where project=? order by pid',(project,)):
+    rows=db.execute('select a.pid,a.meta,b.first_run,b.last_run from papers a join projects b using(pid) where project=? order by pid',(project,)).fetchall()
+    pids=[r[0] for r in rows]
+    flags=collections.defaultdict(list);files=collections.defaultdict(list);media=collections.defaultdict(list);notes=collections.defaultdict(list)
+    for start in range(0,len(pids),800):
+        batch=pids[start:start+800]
+        marks=','.join('?' for _ in batch)
+        queries=(
+            (flags,f'select pid,other,reason from flags where pid in ({marks}) or other in ({marks})',batch+batch),
+            (files,f"select pid,path,sha from files where status='verified' and pid in ({marks}) order by created,sha",batch),
+            (media,f"select pid,status from files where status!='verified' and pid in ({marks})",batch),
+            (notes,f'select pid,note from notes where project=? and pid in ({marks}) order by at',[project,*batch]))
+        for index,(target,sql,args) in enumerate(queries):
+            found=db.execute(sql,args).fetchall()
+            for row in found:target[row[0]].append(row)
+            if index==0:
+                for pid,other,reason in found:
+                    if other in batch and other!=pid:flags[other].append((pid,other,reason))
+    for r in rows:
         p=json.loads(r[1]);p.update(pid=r[0],first_run=r[2],last_run=r[3])
         if not c['start']<=p['year']<=c['end']:continue
-        s=score(p,c,int(utc()[:4]))
-
-        p.update(s)
-        p['sources']=[x[0] for x in db.execute('select distinct name from sightings join runs using(run) where pid=? and project=? order by name',(r[0],project))]
-        files=db.execute("select path,sha from files where pid=? and status='verified' order by created,sha",(r[0],)).fetchall()
-        p['local'],p['hashes'],file_issues=rqv.active_files(files,run.parent.parent,records.get(p['pid'],{}))
-        p['media']=[x[0] for x in db.execute("select status from files where pid=? and status!='verified'",(r[0],))]
-        p['notes']=[json.loads(x[0]) for x in db.execute('select note from notes where pid=? and project=? order by at',(r[0],project))]
-        if p['notes'] and p['notes'][-1].get('review_score') is not None:
-            p['rank']=round(.35*p['rank']+.65*float(p['notes'][-1]['review_score']),2)
-        p['flags']=[x[0] for x in db.execute('select reason from flags where pid=? or other=?',(r[0],r[0]))]
+        p["retrieval"]=history[p["pid"]]
+        p["sources"]=sorted({o["name"] for o in p["retrieval"]})
+        p['local'],p['hashes'],file_issues=rqv.active_files(files.get(p['pid'],[]),run.parent.parent,records.get(p['pid'],{}))
+        p['media']=[x[1] for x in media.get(p['pid'],[])]
+        p['notes']=[json.loads(x[1]) for x in notes.get(p['pid'],[])]
+        p['flags']=list(dict.fromkeys(x[2] for x in flags.get(p['pid'],[])))
         p['flags'].extend(file_issues)
         p['flags_critical']=any(x.startswith(('ID conflict','title conflict')) for x in p['flags']) or p.get('crossref')=='review'
-        p['discovery']=p['rank']
         q=p['rqv']=rqv.evaluate(p,c,rules,records.get(p['pid'],{}))
-        p['rank']=q['priority']
         if q['retracted']:p['flags'].append('retracted')
         if q['grade']=='D':p['flags'].append('D: excluded from selection')
         if q['publication_check'].get('corrections'):p['flags'].append('correction: '+', '.join(q['publication_check']['corrections']))
-        if rescore:
-            db.execute('insert or replace into scores values(?,?,?)',(run.name,p['pid'],js(dict(s,rank=p['rank'],discovery=p['discovery'],rqv=q))))
         items.append(p)
-    db.commit()
-    return sorted(items,key=lambda x:(-x['discovery'],x['pid']))
+    ordered=fuse(items,c,run.name)
+    if persist:
+        db.executemany("insert or replace into scores values(?,?,?)",(
+            (run.name,p["pid"],js({k:p[k] for k in ("rank","discovery","discovery_position","rqv")})) for p in ordered))
+        db.commit()
+    return ordered
+
 def select(items,c):
-    filtered=[p for p in items if p['rqv']['grade']!='D' and p['abstract'] and not p['media'] and not p['flags_critical'] and (not p['notes'] or p['notes'][-1].get('decision')!='exclude')]
-    pool=[p for p in filtered if p['notes'] and p['notes'][-1].get('decision')=='include']
-    for p in filtered:
-        if len(pool)>=c['top']:break
-        if p not in pool and p['relevance']>=c.get('min_score',25):pool.append(p)
-    return rqv.order(sorted(pool[:c["top"]],key=lambda p:-p["discovery"]),c)
+    pool=[p for p in items if p["rqv"]["grade"]!="D" and not p["flags_critical"]
+          and not (p["notes"] and p["notes"][-1]["decision"]=="exclude")]
+    return pool
+
 def seeds(pool,c):
-    out=[]
-    for p in pool:
-        if p['doi'] in c.get('seed_dois',[]) and p['oa']:out.append(p)
-    for p in pool:
-        if len(out)>=c['seed_count']:break
-        if p['oa'] and p.get('doi') and p not in out:out.append(p)
-    return out[:c['seed_count']]
+    chosen=set(c.get("seed_dois",[]))
+    eligible=[p for p in pool if p["oa"] or (p["s2"] and c.get("s2_limit",1))]
+    eligible.sort(key=lambda p:p["doi"] not in chosen)
+    return eligible[:c.get("seed_count",1)]

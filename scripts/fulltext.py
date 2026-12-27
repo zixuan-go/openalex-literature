@@ -7,21 +7,18 @@ def safe(url):
     if u.scheme!='https' or not u.hostname or u.username or u.password or u.port not in (None,443):raise ValueError('not public HTTPS')
     for a in socket.getaddrinfo(u.hostname,443):
         if not ipaddress.ip_address(a[4][0]).is_global:raise ValueError('non-public host')
-def fetch(url):
-    waits=0
+def fetch(url,pacer=None):
+    pacer=pacer or Pacer(DATA)
     for _ in range(12):
         safe(url)
+        block=pacer.acquire(url,{})
+        if block:return None,block['status']
         h=header(url) if urlparse(url).hostname=='content.openalex.org' else {}
         with requests.get(url,headers=h,timeout=(8,30),allow_redirects=False,stream=True) as r:
             if r.is_redirect:
                 url=urljoin(url,r.headers['Location']);continue
-            if r.status_code==429 and urlparse(url).hostname=='content.openalex.org' and waits<5:
-                delay=r.headers.get('Retry-After','60')
-                if delay.isdigit() and int(delay)<=310:
-                    waits+=1
-                    r.close()
-                    time.sleep(int(delay)+2)
-                    continue
+            if r.status_code==429:
+                return None,pacer.observe(url,{},r)['status']
             if r.status_code!=200:return None,str(r.status_code)
             chunks=bytearray()
             for part in r.iter_content(65536):
@@ -58,7 +55,7 @@ def download(db,root,run,pool,limit,client,attempt_cap=None):
             status='failed';tmp=None
             try:
                 for attempt in range(2):
-                    try:data,status=fetch(url);break
+                    try:data,status=fetch(url,client.pacer);break
                     except requests.RequestException:
                         if attempt:raise
                         time.sleep(1)
@@ -78,19 +75,16 @@ def download(db,root,run,pool,limit,client,attempt_cap=None):
             except (OSError,requests.RequestException,ValueError,subprocess.TimeoutExpired) as e:status=type(e).__name__
             finally:
                 if tmp and tmp.exists():tmp.unlink()
-            with log.open('a',encoding='utf8') as out:out.write(js(dict(pid=p['pid'],time=utc(),host=urlparse(url).hostname,status=status))+'\n')
-            print('PDF',p['pid'],urlparse(url).hostname,status,flush=True)
+            try:host=urlparse(url).hostname
+            except ValueError:host=None
+            with log.open('a',encoding='utf8') as out:out.write(js(dict(pid=p['pid'],time=utc(),host=host,status=status))+'\n')
+            print('PDF',p['pid'],host,status,flush=True)
             if status in ('verified','slides-review'):break
     return made
-def evidence(root,p,c):
-    if not p['local']:return []
+def evidence(root,p,c=None):
+    """Return a compact page index. Full text stays on disk for explicit review."""
+    if not p.get('local'):return []
     path=(root/p['local'][0]).with_suffix('.txt')
-    if not path.exists():return []
-    found=[]
-    for page,t in enumerate(path.read_text(encoding='utf8').split('\f'),1):
-        if re.search(r'(?im)^\s*(references|bibliography)\s*$',t) and page>2:break
-        for s in re.split(r'(?<=[.!?])\s+',clean(t)):
-            if 75<=len(s)<=520:
-                groups=[k for k,v in c['groups'].items() if any(' '+x.lower() in norm(s) for x in v)]
-                if len(groups)>=2:found.append((len(groups),page,s,groups))
-    return sorted(found,key=lambda r:-r[0])[:8]
+    if not path.is_file():return []
+    pages=path.read_text(encoding='utf8').split('\f')
+    return [dict(page=i,characters=len(clean(text))) for i,text in enumerate(pages,1) if clean(text)]

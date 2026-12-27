@@ -18,3 +18,7 @@ papers/
 raw/
 runs/
 results/
+tests/logs/
+.catalog.lock
+pacing.json
+pacing.lock

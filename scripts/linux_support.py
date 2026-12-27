@@ -1,23 +1,26 @@
-"""Shared Linux settings, private token storage and single-user process lock."""
+"""Shared Linux settings, private token storage and single-user process locks."""
 from pathlib import Path
 import os,stat,json,hashlib,tempfile,time,sys
 DATA=Path.home()/'.local/share/openalex-literature'
 KEY=Path.home()/'.config/openalex/credentials.env'
 PAPERS=DATA/'papers'
-# Keep a process-supplied token away from child processes (PDF reader and Node).
+# Keep a process-supplied token away from child processes (PDF reader).
 _env=os.environ.pop('OPENALEX_API_KEY','').strip()
-_lock=None
+_locks=[]
 def home():
     path=Path(os.getenv('LITERATURE_HOME') or PAPERS).expanduser()
     if not path.is_absolute():raise SystemExit('LITERATURE_HOME must be absolute')
     return path.resolve()
 
-def lock():
-    global _lock
-    if _lock is not None:return
+def lock(root=None,network=True):
+    """Protect local writes per library and coordinate provider limits across processes."""
     import fcntl
-    _lock=open(DATA/'session.lock','a')
-    fcntl.flock(_lock,fcntl.LOCK_EX)
+    if network:DATA.mkdir(mode=0o700,parents=True,exist_ok=True)
+    names=([DATA/'session.lock'] if network else [])+([root/'.catalog.lock'] if root else [])
+    for path in names:
+        handle=open(path,'a')
+        fcntl.flock(handle,fcntl.LOCK_EX)
+        _locks.append(handle)
 
 def verify_mode(path,mode):
     st=path.lstat()
